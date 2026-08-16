@@ -1,0 +1,99 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: studycode-postgres
+    environment:
+      POSTGRES_USER: studycode
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: studycode_ai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studycode"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: studycode-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: studycode-backend
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql://studycode:password@postgres:5432/studycode_ai
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - sandbox_workspace:/workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: studycode-frontend
+    env_file:
+      - ./frontend/.env
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    command: npm run dev
+
+  # Code Execution Sandbox (isolated)
+  sandbox:
+    build:
+      context: ./backend/app/sandbox
+      dockerfile: Dockerfile.sandbox
+    container_name: studycode-sandbox
+    profiles:
+      - sandbox
+    networks:
+      - sandbox_network
+    restart: "no"
+
+volumes:
+  postgres_data:
+  redis_data:
+  sandbox_workspace:
+
+networks:
+  sandbox_network:
+    driver: bridge
+    internal: true
